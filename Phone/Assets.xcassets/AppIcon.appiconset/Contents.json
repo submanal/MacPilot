@@ -1,0 +1,14 @@
+{
+  "images": [
+    {
+      "filename": "MacPilot-1024@1x.png",
+      "size": "1024x1024",
+      "idiom": "universal",
+      "platform": "ios"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

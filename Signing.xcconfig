@@ -1,0 +1,4 @@
+// Override these values in Local.xcconfig, which stays outside Git.
+MACPILOT_MAC_ID = com.example.macpilot.host
+MACPILOT_PHONE_ID = com.example.macpilot.phone
+#include? "Local.xcconfig"

@@ -1,0 +1,35 @@
+work/
+outputs/
+xcuserdata/
+.DS_Store
+Tunnel/libTunnel.a
+Tunnel/libTunnel.h
+
+# Local Xcode signing and build products
+/Local.xcconfig
+/DerivedData/
+/build/
+*.xcuserstate
+*.xcarchive/
+*.app/
+*.ipa
+*.dSYM/
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.p8
+*.pem
+.env
+.env.*
+
+# Private credentials, local network state and diagnostics
+*.key
+*.pfx
+*.keychain*
+*.log
+*.ips
+*.crash
+*.tsnet
+tailscaled.state
+/Secrets.xcconfig
+/pair.json

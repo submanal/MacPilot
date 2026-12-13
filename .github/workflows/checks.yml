@@ -1,0 +1,24 @@
+name: Swift checks
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate the Xcode project
+        run: plutil -lint MacPilot.xcodeproj/project.pbxproj PhoneInfo.plist
+      - name: Check pairing over loopback
+        run: |
+          swiftc Shared/*.swift Tests/main.swift -o "$RUNNER_TEMP/test-tls"
+          "$RUNNER_TEMP/test-tls"
+      - name: Check joystick and mouse controls
+        run: |
+          swiftc Shared/*.swift Phone/Pointer.swift Tests/Pointer/main.swift -o "$RUNNER_TEMP/test-pointer"
+          "$RUNNER_TEMP/test-pointer"

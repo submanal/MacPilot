@@ -1,0 +1,68 @@
+{
+  "images": [
+    {
+      "filename": "MacPilot-16@1x.png",
+      "size": "16x16",
+      "idiom": "mac",
+      "scale": "1x"
+    },
+    {
+      "filename": "MacPilot-16@2x.png",
+      "size": "16x16",
+      "idiom": "mac",
+      "scale": "2x"
+    },
+    {
+      "filename": "MacPilot-32@1x.png",
+      "size": "32x32",
+      "idiom": "mac",
+      "scale": "1x"
+    },
+    {
+      "filename": "MacPilot-32@2x.png",
+      "size": "32x32",
+      "idiom": "mac",
+      "scale": "2x"
+    },
+    {
+      "filename": "MacPilot-128@1x.png",
+      "size": "128x128",
+      "idiom": "mac",
+      "scale": "1x"
+    },
+    {
+      "filename": "MacPilot-128@2x.png",
+      "size": "128x128",
+      "idiom": "mac",
+      "scale": "2x"
+    },
+    {
+      "filename": "MacPilot-256@1x.png",
+      "size": "256x256",
+      "idiom": "mac",
+      "scale": "1x"
+    },
+    {
+      "filename": "MacPilot-256@2x.png",
+      "size": "256x256",
+      "idiom": "mac",
+      "scale": "2x"
+    },
+    {
+      "filename": "MacPilot-512@1x.png",
+      "size": "512x512",
+      "idiom": "mac",
+      "scale": "1x"
+    },
+    {
+      "filename": "MacPilot-512@2x.png",
+      "size": "512x512",
+      "idiom": "mac",
+      "scale": "2x"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}
