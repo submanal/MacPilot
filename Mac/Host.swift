@@ -5,21 +5,19 @@ import Network
 import ServiceManagement
 import SwiftUI
 
-func address() -> String {
-  var head: UnsafeMutablePointer<ifaddrs>?
-  guard getifaddrs(&head) == 0, let head else { return "" }
-  defer { freeifaddrs(head) }
-  for node in sequence(first: head, next: { $0.pointee.ifa_next }) {
-    guard let a = node.pointee.ifa_addr, a.pointee.sa_family == AF_INET else { continue }
-    var name = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-    if getnameinfo(
-      a, socklen_t(a.pointee.sa_len), &name, socklen_t(name.count), nil, 0, NI_NUMERICHOST) == 0
-    {
-      let ip = String(cString: name)
-      if Pair(host: ip, secret: Data(count: 32)).valid { return ip }
-    }
-  }
-  return ""
+private func networkStatus() -> String {
+  let dir = URL.applicationSupportDirectory.appending(path: "MacPilot/PrivateNetwork", directoryHint: .isDirectory)
+  do {
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700])
+    var url = dir
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try url.setResourceValues(values)
+  } catch { return "storage" }
+  guard let reply = MacPilotHostStatus(dir.path) else { return "start" }
+  defer { free(reply) }
+  return String(cString: reply)
 }
 
 final class Host: ObservableObject {
@@ -80,7 +78,11 @@ final class Host: ObservableObject {
   var capture: Capture?
   var activity: NSObjectProtocol?
   let input = Input()
-  @Published var ip = address()
+  @Published var ip = ""
+  @Published var login: URL?
+  private var checking = false
+  private var launchLogin = CommandLine.arguments.contains("--login")
+  private var manualAccess = false
   @Published private(set) var automatic = UserDefaults.standard.bool(forKey: "automaticAccess")
   @Published var loginNote = ""
   private var poll: Timer?
@@ -96,29 +98,58 @@ final class Host: ObservableObject {
         registerLogin()
       }
       refreshLoginNote()
-      if !FileManager.default.fileExists(atPath: "/Applications/Tailscale.app") {
-        loginNote = "Проверь установку Tailscale"
-      } else if NSRunningApplication.runningApplications(
-        withBundleIdentifier: "io.tailscale.ipn.macsys"
-      ).isEmpty && ip.isEmpty {
-        let options = NSWorkspace.OpenConfiguration()
-        options.activates = false
-        NSWorkspace.shared.openApplication(
-          at: URL(fileURLWithPath: "/Applications/Tailscale.app"), configuration: options)
-      }
-      recover()
     }
-    poll = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-      self?.recover()
+    checkNetwork()
+    poll = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
+      self?.checkNetwork()
     }
     wake = NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-    ) { [weak self] _ in
-      guard let self, self.automatic else { return }
-      self.stop("Восстанавливаю доступ…")
-      self.recover()
+    ) { [weak self] _ in self?.checkNetwork() }
+  }
+
+  private func checkNetwork() {
+    guard !checking else { return }
+    checking = true
+    Task { @MainActor in
+      let result = await Task.detached { networkStatus() }.value
+      checking = false
+      if let addr = IPv4Address(result), addr.rawValue[0] == 100,
+        (64...127).contains(addr.rawValue[1]) {
+        login = nil
+        launchLogin = false
+        if ip != result {
+          if active { stop() }
+          qr = nil
+          ip = result
+          status = "Доступ выключен"
+        }
+        recover()
+        return
+      }
+      if active { stop() }
+      ip = ""
+      qr = nil
+      if let url = URL(string: result), url.scheme == "https",
+        url.host == "login.tailscale.com", url.user == nil {
+        login = url
+        status = "Войди в сеть своего iPhone"
+        if launchLogin {
+          launchLogin = false
+          NSWorkspace.shared.open(url)
+        }
+      } else {
+        login = nil
+        switch result {
+        case "approval": status = "Подтверди macpilot-mac в Tailscale"
+        case "storage": status = "Нет доступа к папке MacPilot"
+        case "start": status = "Не удалось запустить сеть. Перезапусти MacPilot"
+        default: status = "Подключаю Tailscale…"
+        }
+      }
     }
   }
+
   private func registerLogin() {
     if SMAppService.mainApp.status != .enabled {
       do { try SMAppService.mainApp.register() } catch { loginNote = error.localizedDescription }
@@ -132,6 +163,7 @@ final class Host: ObservableObject {
     }
   }
   func setAutomatic(_ enabled: Bool) {
+    manualAccess = false
     automatic = enabled
     UserDefaults.standard.set(enabled, forKey: "automaticAccess")
     if enabled {
@@ -150,18 +182,16 @@ final class Host: ObservableObject {
     }
   }
   private func recover() {
-    guard automatic, qr == nil else { return }
-    let current = address()
-    if active && current != ip { stop("Сеть изменилась") }
+    guard automatic || manualAccess, qr == nil, !ip.isEmpty else { return }
     if !active { start(interactive: false) }
   }
   func disable() {
+    manualAccess = false
     if automatic { setAutomatic(false) } else { stop() }
   }
   func pairing(reset: Bool = false) -> Pair? {
-    ip = address()
     guard !ip.isEmpty else {
-      status = "Включи Tailscale на Mac"
+      status = "Дождись подключения к Tailscale"
       return nil
     }
     if !reset, let old = Vault.load() { return Pair(host: ip, secret: old.secret) }
@@ -183,6 +213,7 @@ final class Host: ObservableObject {
     status = "Отсканируй код в приложении MacPilot"
   }
   func stop(_ message: String = "Доступ выключен") {
+    MacPilotForward(0)
     listener?.cancel()
     listener = nil
     pipe?.stop()
@@ -194,7 +225,6 @@ final class Host: ObservableObject {
   func start(interactive: Bool = true) {
     guard !active else { return }
     qr = nil
-    ip = address()
     guard !ip.isEmpty else {
       status = "Ожидаю Tailscale"
       return
@@ -214,7 +244,7 @@ final class Host: ObservableObject {
       return
     }
     let p = params(pair.secret)
-    p.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(ip), port: port)
+    p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     do {
       let l = try NWListener(using: p)
       listener = l
@@ -223,7 +253,13 @@ final class Host: ObservableObject {
       l.stateUpdateHandler = { [weak self, weak l] state in
         guard let self, let l, self.listener === l else { return }
         switch state {
-        case .ready: self.status = "Ожидаю iPhone"
+        case .ready:
+          guard let localPort = l.port, MacPilotForward(Int32(localPort.rawValue)) == 1 else {
+            self.stop("Ошибка подключения к встроенной сети")
+            return
+          }
+          self.manualAccess = !self.automatic
+          self.status = "Ожидаю iPhone"
         case .failed, .waiting: self.stop("Проверь Tailscale и повтори")
         default: break
         }
@@ -255,6 +291,7 @@ final class Host: ObservableObject {
     }
     s.ready = { [weak self] in
       guard let self else { return }
+      self.qr = nil
       self.connected = true
       self.status = "iPhone · выбор качества…"
     }
@@ -340,7 +377,16 @@ final class HostLifecycle: NSObject, NSApplicationDelegate {
       action: #selector(toggleAutomatic), keyEquivalent: "")
     option.target = self
     option.state = host.automatic ? .on : .off
+    if host.active && !host.connected {
+      menu.addItem(withTitle: "Показать QR", action: #selector(showQR), keyEquivalent: "").target = self
+    }
     return menu
+  }
+
+  @objc private func showQR() {
+    guard let button = item?.button, !host.connected else { return }
+    host.show()
+    panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
   }
 
   @objc private func toggleAutomatic() {
@@ -364,7 +410,7 @@ private struct HostPanel: View {
       VStack(spacing: 1) {
         Text(Foundation.Host.current().localizedName ?? "Mac")
           .font(.system(size: 12, weight: .semibold)).lineLimit(2).truncationMode(.middle)
-        Text(host.ip.isEmpty ? "Tailscale не найден" : "Tailscale · " + host.ip)
+        Text(host.ip.isEmpty ? "Встроенный Tailscale" : "Tailscale · " + host.ip)
           .font(.caption).foregroundStyle(.secondary)
       }
       HStack(spacing: 5) {
@@ -376,13 +422,17 @@ private struct HostPanel: View {
       if !host.loginNote.isEmpty {
         Text(host.loginNote).font(.caption).foregroundStyle(.secondary)
       }
-      if !host.active {
-        if let qr = host.qr {
+      if let login = host.login {
+        Button("Войти в Tailscale") { NSWorkspace.shared.open(login) }.buttonStyle(.borderedProminent)
+      }
+      if let qr = host.qr {
           VStack(spacing: 6) {
             Image(nsImage: qr).interpolation(.none).padding(10).background(.white)
             Text("Этот код даёт доступ к Mac. Храни его в секрете.").font(.caption)
           }.frame(maxWidth: .infinity)
-        }
+          if host.active { Button("Скрыть QR") { hideQR() } }
+      }
+      if !host.active && !host.ip.isEmpty {
         if reset {
           Text("Сменить ключ и отключить ранее привязанные телефоны?")
           HStack {
@@ -427,7 +477,7 @@ private struct HostPanel: View {
     .multilineTextAlignment(.center)
     .controlSize(.small)
     .padding(.horizontal, 10).padding(.top, 9).padding(.bottom, 4)
-    .frame(width: host.active ? 204 : (host.qr == nil ? 244 : 264)).preferredColorScheme(.dark).tint(.gray)
+    .frame(width: host.qr != nil ? 264 : (host.active ? 204 : 244)).preferredColorScheme(.dark).tint(.gray)
     .onDisappear {
       reset = false
       hideQR()
@@ -437,6 +487,6 @@ private struct HostPanel: View {
   private func hideQR() {
     guard host.qr != nil else { return }
     host.qr = nil
-    host.status = "Доступ выключен"
+    if !host.connected { host.status = host.active ? "Ожидаю iPhone" : "Доступ выключен" }
   }
 }

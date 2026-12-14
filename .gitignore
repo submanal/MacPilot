@@ -33,3 +33,5 @@ Tunnel/libTunnel.h
 tailscaled.state
 /Secrets.xcconfig
 /pair.json
+Tunnel/libMacPilot.a
+Tunnel/libMacPilot.h

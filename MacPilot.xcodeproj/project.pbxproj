@@ -236,6 +236,17 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MACPILOT_MAC_ID)";
 				PRODUCT_NAME = MacPilot;
 				SDKROOT = macosx;
+                ONLY_ACTIVE_ARCH = YES;
+                SWIFT_OBJC_BRIDGING_HEADER = Tunnel/Bridge.h;
+                OTHER_LDFLAGS = (
+                    "$(inherited)",
+                    "$(SRCROOT)/Tunnel/libMacPilot.a",
+                    "-framework", Security,
+                    "-framework", CoreFoundation,
+                    "-framework", Network,
+                    "-framework", SystemConfiguration,
+                    "-lresolv",
+                );
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			};
 			name = Debug;
@@ -256,6 +267,17 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(MACPILOT_MAC_ID)";
 				PRODUCT_NAME = MacPilot;
 				SDKROOT = macosx;
+                ONLY_ACTIVE_ARCH = YES;
+                SWIFT_OBJC_BRIDGING_HEADER = Tunnel/Bridge.h;
+                OTHER_LDFLAGS = (
+                    "$(inherited)",
+                    "$(SRCROOT)/Tunnel/libMacPilot.a",
+                    "-framework", Security,
+                    "-framework", CoreFoundation,
+                    "-framework", Network,
+                    "-framework", SystemConfiguration,
+                    "-lresolv",
+                );
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 			};
 			name = Release;
