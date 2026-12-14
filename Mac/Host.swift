@@ -1,3 +1,4 @@
+import Combine
 import CoreImage.CIFilterBuiltins
 import CryptoKit
 import Network
@@ -125,7 +126,7 @@ final class Host: ObservableObject {
   }
   private func refreshLoginNote() {
     switch SMAppService.mainApp.status {
-    case .enabled: loginNote = "Автозапуск при входе в macOS включён"
+    case .enabled: loginNote = ""
     case .requiresApproval: loginNote = "Разреши автозапуск в настройках macOS"
     default: loginNote = "Автозапуск не зарегистрирован"
     }
@@ -284,74 +285,158 @@ final class Host: ObservableObject {
     s.start(limit: 4096)
   }
 }
+@MainActor
 final class HostLifecycle: NSObject, NSApplicationDelegate {
-  func applicationDidFinishLaunching(_ notification: Notification) { Host.shared.configure() }
+  private let host = Host.shared
+  private var item: NSStatusItem?
+  private var iconUpdates: AnyCancellable?
+  private let panel = NSPopover()
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    self.item = item
+    guard let button = item.button else { return }
+    button.target = self
+    button.action = #selector(clicked(_:))
+    button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    button.toolTip = "MacPilot"
+    button.setAccessibilityLabel("MacPilot")
+    iconUpdates = host.$connected.combineLatest(host.$active)
+      .sink { [weak button] connected, active in
+        let symbol = connected ? "display.and.arrow.down" : active ? "macbook.and.iphone" : "display"
+        button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "MacPilot")
+      }
+
+    let controller = NSHostingController(rootView: HostPanel(host: host))
+    controller.sizingOptions = [.preferredContentSize]
+    panel.contentViewController = controller
+    panel.behavior = .transient
+    panel.appearance = NSAppearance(named: .darkAqua)
+    host.configure()
+  }
+
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+  @objc private func clicked(_ button: NSStatusBarButton) {
+    if Self.isContextClick(NSApp.currentEvent) {
+      panel.performClose(nil)
+      let menu = automaticMenu()
+      menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.isFlipped ? button.bounds.maxY : button.bounds.minY), in: button)
+    } else if panel.isShown {
+      panel.performClose(nil)
+    } else {
+      panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+  }
+
+  static func isContextClick(_ event: NSEvent?) -> Bool {
+    event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true
+  }
+
+  func automaticMenu() -> NSMenu {
+    let menu = NSMenu()
+    let option = menu.addItem(
+      withTitle: "Автоматический доступ при входе",
+      action: #selector(toggleAutomatic), keyEquivalent: "")
+    option.target = self
+    option.state = host.automatic ? .on : .off
+    return menu
+  }
+
+  @objc private func toggleAutomatic() {
+    host.setAutomatic(!host.automatic)
+  }
 }
+
 @main struct MacPilot: App {
   @NSApplicationDelegateAdaptor(HostLifecycle.self) var lifecycle
-  @Environment(\.openWindow) private var openWindow
-  @StateObject var host = Host.shared
-  @State var reset = false
   var body: some Scene {
-    Window("MacPilot", id: "host") {
-      VStack(spacing: 16) {
-        Image(systemName: "macbook.and.iphone").font(.system(size: 44)).foregroundStyle(.primary)
-        Text(host.status).font(.headline)
-        Text(host.ip.isEmpty ? "Tailscale не найден" : "Tailscale · " + host.ip).foregroundStyle(
-          .secondary)
+    Settings { EmptyView() }
+  }
+}
+
+private struct HostPanel: View {
+  @ObservedObject var host: Host
+  @State private var reset = false
+
+  var body: some View {
+    VStack(spacing: 4) {
+      VStack(spacing: 1) {
+        Text(Foundation.Host.current().localizedName ?? "Mac")
+          .font(.system(size: 12, weight: .semibold)).lineLimit(2).truncationMode(.middle)
+        Text(host.ip.isEmpty ? "Tailscale не найден" : "Tailscale · " + host.ip)
+          .font(.caption).foregroundStyle(.secondary)
+      }
+      HStack(spacing: 5) {
+        Circle().fill(host.connected ? Color.green : host.active ? .white : .gray)
+          .frame(width: 6, height: 6)
+        Text(host.status).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+      }
+      Divider()
+      if !host.loginNote.isEmpty {
+        Text(host.loginNote).font(.caption).foregroundStyle(.secondary)
+      }
+      if !host.active {
         if let qr = host.qr {
-          Image(nsImage: qr).interpolation(.none).padding(10).background(.white)
-          Text("Этот код даёт доступ к Mac. Храни его в секрете.").font(.caption)
+          VStack(spacing: 6) {
+            Image(nsImage: qr).interpolation(.none).padding(10).background(.white)
+            Text("Этот код даёт доступ к Mac. Храни его в секрете.").font(.caption)
+          }.frame(maxWidth: .infinity)
         }
-        Toggle(
-          "Автоматический доступ при входе",
-          isOn: Binding(get: { host.automatic }, set: { host.setAutomatic($0) })
-        ).toggleStyle(.switch)
-        if !host.loginNote.isEmpty {
-          Text(host.loginNote).font(.caption).foregroundStyle(.secondary)
-        }
-        if host.active {
-          Button("Отключить доступ", role: .destructive) { host.disable() }.buttonStyle(
-            .borderedProminent
-          ).tint(.red)
-          Text("Оставь Mac открытым и подключённым к питанию.").font(.caption)
+        if reset {
+          Text("Сменить ключ и отключить ранее привязанные телефоны?")
+          HStack {
+            Button("Отмена") { reset = false }
+            Button("Сменить ключ", role: .destructive) {
+              reset = false
+              host.show(true)
+            }
+          }
         } else {
           HStack {
             Button(host.qr == nil ? "Показать QR" : "Скрыть QR") {
-              if host.qr == nil {
-                host.show()
-              } else {
-                host.qr = nil
-                host.status = "Доступ выключен"
-              }
+              if host.qr == nil { host.show() } else { hideQR() }
             }
             Button("Включить доступ") { host.start() }.buttonStyle(.borderedProminent)
           }
           Button("Сменить ключ…") { reset = true }.buttonStyle(.link)
         }
-      }.padding(28).frame(width: 430).preferredColorScheme(.dark).tint(.gray)
-        .confirmationDialog("Отключить ранее привязанные телефоны?", isPresented: $reset) {
-          Button("Сменить ключ", role: .destructive) { host.show(true) }
-        }
-        .onDisappear { host.qr = nil }
-    }.windowResizability(.contentSize)
-    MenuBarExtra(
-      "MacPilot",
-      systemImage: host.connected
-        ? "display.and.arrow.down" : (host.active ? "macbook.and.iphone" : "display")
-    ) {
-      Text(host.status)
-      Button("Открыть MacPilot") {
-        openWindow(id: "host")
-        NSApp.activate(ignoringOtherApps: true)
       }
-      if host.active || host.automatic { Button("Отключить доступ") { host.disable() } }
-      Divider()
-      Button("Завершить MacPilot") {
+      if host.active || host.automatic {
+        Button(role: .destructive) {
+          reset = false
+          host.qr = nil
+          host.disable()
+        } label: {
+          Text("Отключить доступ")
+        }
+        .buttonStyle(.borderedProminent).controlSize(.small).tint(.red)
+        .font(.system(size: 11, weight: .medium))
+      }
+      Button {
         host.stop()
         NSApp.terminate(nil)
+      } label: {
+        Label("Завершить MacPilot", systemImage: "power")
+          .labelStyle(.iconOnly).font(.system(size: 11, weight: .medium))
+          .frame(width: 20, height: 20).contentShape(Rectangle())
       }
+      .buttonStyle(.plain).foregroundStyle(.secondary)
+      .help("Завершить MacPilot").keyboardShortcut("q")
     }
+    .multilineTextAlignment(.center)
+    .controlSize(.small)
+    .padding(.horizontal, 10).padding(.top, 9).padding(.bottom, 4)
+    .frame(width: host.active ? 204 : (host.qr == nil ? 244 : 264)).preferredColorScheme(.dark).tint(.gray)
+    .onDisappear {
+      reset = false
+      hideQR()
+    }
+  }
+
+  private func hideQR() {
+    guard host.qr != nil else { return }
+    host.qr = nil
+    host.status = "Доступ выключен"
   }
 }
